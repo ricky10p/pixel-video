@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node
+node_modules/
+*.log
+
+# Generated project outputs & scratch renders
+project*/
+output/
+qa/tmp_frames/
+render/segs/
+*.mkv
+*.mp4
+*.wav
+*.mp3
+
+# OS / Editor
+.DS_Store
+Thumbs.db
