@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>How a Tooth Gets a Cavity</title></head>
+<body style="margin:0;background:#2c3c5c;overflow:hidden">
+<canvas id="out" width="1080" height="1920" style="display:block"></canvas>
+<!-- In-repo example: loads the bundled engine directly instead of a copied ./engine_core.js -->
+<script src="../../../scripts/engine_core.js"></script>
+<script>
+'use strict';
+const C = window.NullholtCore;
+const { MW, MH, clamp, lerp, smoothstep, hash2D } = C;
+const LANG = new URLSearchParams(location.search).get('lang') === 'ID' ? 'ID' : 'EN';
+const FPS = 60, DUR = 24;
+window.FPS = FPS;
+window.TOTAL_FRAMES = FPS * DUR;
+
+// Story beats in seconds. Keep in sync with ../build_audio.py
+const T = {
+  sugarLand: [1.0, 1.5, 2.0], acid: 3.6, macroIn: 8.0, macroOut: 13.2,
+  pain: 15.6, drill: 17.0, fill: 19.2, cure: 20.6, done: 22.0
+};
+window.QA_KEY_TIMES = [0.4, 1.2, 2.4, 4.2, 5.4, 6.8, 7.7, 8.2, 9.4, 11.0, 12.6, 13.4, 14.4, 15.8, 16.4, 17.6, 18.6, 19.8, 21.2, 23.2];
+window.QA_STRIP_TIMES = [0.9, 1.05, 1.2, 7.9, 8.1, 8.3, 8.5, 13.1, 13.3, 13.5, 16.9, 17.2, 19.1, 20.5];
+
+const TXT = {
+  enamel: { EN: 'ENAMEL', ID: 'EMAIL' }, dentin: { EN: 'DENTIN', ID: 'DENTIN' }, pulp: { EN: 'PULP', ID: 'PULPA' },
+  sugar: { EN: 'SUGAR', ID: 'GULA' }, acid: { EN: 'BACTERIA MAKE ACID', ID: 'BAKTERI BUAT ASAM' },
+  rods: { EN: 'ENAMEL RODS', ID: 'BATANG EMAIL' }, loss: { EN: 'Ca²⁺ WASHES OUT', ID: 'Ca²⁺ LARUT' },
+  spread: { EN: 'SPREADS IN DENTIN', ID: 'MELEBAR DI DENTIN' }, pain: { EN: 'NERVE PAIN!', ID: 'SARAF NYERI!' },
+  drill: { EN: 'REMOVE DECAY', ID: 'BUANG KARIES' }, fill: { EN: 'RESIN FILLING', ID: 'TAMBALAN RESIN' },
+  cure: { EN: 'BLUE LIGHT SETS IT', ID: 'SINAR BIRU' }, done: { EN: 'SEALED', ID: 'TERTUTUP' }
+};
+const BADGES = [
+  [0, { EN: 'DAY 1', ID: 'HARI 1' }, 1, 1], [T.acid, { EN: 'MONTH 3', ID: 'BULAN 3' }, 2, 3],
+  [T.macroIn, { EN: 'MONTH 9', ID: 'BULAN 9' }, 2, 6], [T.macroOut, { EN: 'YEAR 2', ID: 'TAHUN 2' }, 3, 10],
+  [T.drill, { EN: 'DENTIST', ID: 'DOKTER' }, 1, 12]
+];
+
+function canvas() {
+  const c = document.createElement('canvas');
+  c.width = MW; c.height = MH;
+  return [c, c.getContext('2d', { willReadFrequently: true })];
+}
+const outCtx = document.getElementById('out').getContext('2d');
+const [baseCv, baseG] = canvas(), [worldCv, wg] = canvas(), [macroCv, mg] = canvas(), [hudCv, hg] = canvas();
+const metaBuf = C.createMetaballBuffer();
+
+// ---------------------------------------------------------------- anatomy
+const CX = 135, PIT_Y = 214, DEJ_Y = 236, NECK_Y = 304;
+const topY = dx => 198 + 16 * Math.exp(-((dx / 12) ** 2)) + 34 * (Math.abs(dx) / 62) ** 5;
+const sideW = y => y < 244 ? 62 : lerp(62, 48, smoothstep(244, NECK_Y, y));
+function inRoot(dx, y, inset) {
+  const v = (y - NECK_Y) / 122;
+  if (v < 0 || v > 1) return false;
+  const half = 25 * Math.sqrt(1 - v * v * 0.94) - inset, mid = 23 + v * 7;
+  return half > 0 && Math.abs(Math.abs(dx) - mid) < half;
+}
+const inTooth = (dx, y) => y < NECK_Y ? (y >= topY(dx) && Math.abs(dx) <= sideW(y)) : inRoot(dx, y, 0);
+function material(x, y) {
+  const dx = x - CX;
+  if (inTooth(dx, y)) {
+    const chamber = y > 262 + 9 * Math.cos(dx / 7) && y < NECK_Y + 4 && Math.abs(dx) < 27 - (y - 262) * 0.1;
+    if (chamber || (y >= NECK_Y && inRoot(dx, y, 17 + (y - NECK_Y) * 0.035))) return 'pulp';
+    const wall = 13 * (1 - smoothstep(262, NECK_Y, y));
+    if (y < NECK_Y && (y < topY(dx) + 22 || Math.abs(dx) > sideW(y) - wall)) return 'enamel';
+    return 'dentin';
+  }
+  if (y > NECK_Y - 4 + 3 * Math.cos(dx / 9)) return y > 346 + 4 * Math.sin(x / 13) ? 'bone' : 'gum';
+  return 'air';
+}
+const PAL = {
+  enamel: [[150, 174, 206], [204, 222, 238], [244, 250, 252]],
+  dentin: [[176, 128, 72], [214, 168, 98], [238, 202, 136]],
+  pulp:   [[150, 36, 58], [208, 62, 82], [240, 112, 120]],
+  gum:    [[158, 62, 86], [204, 92, 112], [232, 132, 144]],
+  bone:   [[140, 120, 104], [178, 156, 130], [204, 186, 158]]
+};
+(function bakeTooth() {
+  const img = baseG.createImageData(MW, MH), d = img.data;
+  const mats = [];
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) mats.push(material(x, y));
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    const m = mats[y * MW + x], b = C.BAYER4[y & 3][x & 3] - 0.5;
+    let col;
+    if (m === 'air') {
+      const glow = 1 - Math.hypot(x - CX, y - 210) / 260;
+      col = glow + b * 0.16 > 0.42 ? [54, 74, 112] : (glow + b * 0.16 > 0.12 ? [48, 66, 100] : [44, 60, 92]);
+    } else {
+      // Key light from top-left, plus the grain each tissue is known for
+      let v = 0.62 - (x - CX) / 190 - (y - 240) / 520 + b * 0.34;
+      if (m === 'enamel') v += (x - CX) % 5 === 0 ? -0.12 : 0;
+      if (m === 'dentin') v += (x + Math.round((y - 240) * (x - CX) / 260)) % 6 === 0 ? -0.2 : 0;
+      if (m === 'bone') v += hash2D(x >> 2, y >> 2) > 0.72 ? -0.5 : 0;
+      col = PAL[m][v > 0.72 ? 2 : (v > 0.36 ? 1 : 0)];
+      const n = [mats[y * MW + x - 1], mats[y * MW + x + 1], mats[(y - 1) * MW + x], mats[(y + 1) * MW + x]];
+      if (n.includes('air')) col = m === 'gum' ? [92, 32, 56] : [30, 40, 66];
+      else if (m === 'dentin' && n.includes('enamel')) col = [150, 104, 62];
+      else if (m === 'dentin' && n.includes('pulp')) col = [112, 40, 50];
+    }
+    const i = (y * MW + x) * 4;
+    d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; d[i + 3] = 255;
+  }
+  baseG.putImageData(img, 0, 0);
+})();
+
+// Occlusal caries: narrow at the pit and widest at the enamel-dentin junction,
+// then a second triangle whose base sits on that junction and points at the pulp.
+function lesionHalf(y, p) {
+  const enamelP = clamp(p / 0.45, 0, 1), dentinP = clamp((p - 0.4) / 0.6, 0, 1);
+  if (y < PIT_Y - 1) return -1;
+  if (y <= DEJ_Y) {
+    const v = (y - PIT_Y) / (DEJ_Y - PIT_Y);
+    return v > enamelP ? -1 : 2 + dentinP * 4 + v * (5 + 11 * dentinP);
+  }
+  const depth = 27 * dentinP, v = (y - DEJ_Y) / Math.max(depth, 0.01);
+  return v > 1 ? -1 : 24 * dentinP * (1 - v) ** 0.8;
+}
+function drawCavity(g, t) {
+  const decay = 0.42 * smoothstep(T.acid + 0.6, T.macroIn, t) + 0.58 * smoothstep(T.macroOut, T.pain + 0.4, t);
+  if (decay <= 0) return;
+  const drilled = smoothstep(T.drill + 0.6, T.fill - 0.3, t);
+  const filled = smoothstep(T.fill + 0.2, T.cure - 0.1, t);
+  const cured = smoothstep(T.cure + 0.2, T.done, t);
+  const bottom = DEJ_Y + 29;
+  const drillY = lerp(PIT_Y - 6, bottom + 1, drilled), fillY = lerp(bottom + 1, PIT_Y - 8, filled);
+  for (let y = PIT_Y - 8; y <= bottom; y++) {
+    const half = lesionHalf(y, decay);
+    const prep = y <= DEJ_Y ? 13 + (y - PIT_Y) * 0.55 : 27 * (1 - (y - DEJ_Y) / 40);
+    for (let dx = -30; dx <= 30; dx++) {
+      if (!inTooth(dx, y)) continue;
+      const x = CX + dx, a = Math.abs(dx), b = C.BAYER4[y & 3][x & 3];
+      let col = null;
+      if (y < drillY && a <= prep) {
+        const wall = a > prep - 2 || y > bottom - 2;
+        if (y >= fillY) {
+          col = cured > b ? (dx < -4 ? '#f4f8f6' : '#dfe9ea') : (dx < -4 ? '#cfe0d2' : '#b7ccc0');
+          if (wall) col = '#a9bcc4';
+        } else col = wall ? '#a8783f' : (b > 0.5 ? '#5a3c34' : '#4a302e');
+      } else if (half >= 0) {
+        const edge = half + (hash2D(x, y) - 0.5) * 3;
+        if (a <= edge - 4) col = b > 0.6 ? '#4a2a22' : '#38201e';
+        else if (a <= edge) col = b > 0.5 ? '#8a5a2c' : '#6c4024';
+      }
+      if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- actors
+function drawSugar(g, t) {
+  const spots = [[-20, 0], [18, 1], [-1, 2]];
+  for (const [dx, i] of spots) {
+    const land = T.sugarLand[i];
+    if (t < land - 0.9) continue;
+    const fade = 1 - smoothstep(T.acid + 0.4 + i * 0.5, T.acid + 1.6 + i * 0.5, t);
+    if (fade <= 0) continue;
+    const ground = Math.round(topY(dx)), u = clamp((t - land + 0.9) / 0.9, 0, 1);
+    const { sx, sy } = C.squashStretch(t - land);
+    const w = Math.max(2, Math.round(13 * sx * fade)), h = Math.max(2, Math.round(13 * sy * fade));
+    const y = Math.round(lerp(-20, ground, u * u)) + 2;
+    if (u > 0.4) C.drawContactShadow(g, CX + dx, ground + 2, 10 * u, 3, '#5a6c94', 0.8 * u);
+    const x = Math.round(CX + dx - w / 2);
+    g.fillStyle = '#6a4a6c'; g.fillRect(x - 1, y - h - 1, w + 2, h + 2);
+    g.fillStyle = '#ffe6f0'; g.fillRect(x, y - h, w, h);
+    g.fillStyle = '#f0a8c8'; g.fillRect(x + w - 3, y - h, 3, h); g.fillRect(x, y - 3, w, 3);
+    g.fillStyle = '#ffffff'; g.fillRect(x + 2, y - h + 2, 3, 2);
+  }
+}
+function bacterium(g, x, y, r, phase) {
+  C.fillPixelCircle(g, x, y, r + 1);
+  g.fillStyle = '#7ad858'; C.fillPixelCircle(g, x, y, r);
+  g.fillStyle = '#c8ff8c'; g.fillRect(Math.round(x - r / 2), Math.round(y - r / 2), 2, 1);
+  g.fillStyle = '#143020';
+  if (phase % 3 > 0.15) { g.fillRect(Math.round(x - 2), Math.round(y), 1, 2); g.fillRect(Math.round(x + 2), Math.round(y), 1, 2); }
+}
+function drawBacteria(g, t) {
+  const alive = smoothstep(T.acid - 0.6, T.acid + 1, t) * (1 - smoothstep(T.drill + 0.5, T.drill + 1.3, t));
+  const n = Math.round(9 * alive);
+  for (let i = 0; i < n; i++) {
+    const dx = (i % 2 ? 1 : -1) * (4 + i * 4.4) + Math.sin(t * 1.7 + i * 2) * 2;
+    g.fillStyle = '#143020';
+    bacterium(g, CX + dx, topY(dx) - 3 - Math.abs(Math.sin(t * 3 + i)) * 2, 3 + (i % 3 === 0), t + i * 0.7);
+  }
+  // Acid seeping into the pit
+  if (t > T.acid + 0.8 && t < T.drill) for (let i = 0; i < 7; i++) {
+    const u = (t * 0.9 + hash2D(i, 5)) % 1;
+    g.fillStyle = i % 2 ? '#d4ff3c' : '#a4e020';
+    g.fillRect(Math.round(CX + (hash2D(i, 9) - 0.5) * 16 * (1 - u * 0.6)), Math.round(PIT_Y - 14 + u * 15), 2, 2);
+  }
+}
+function drawNerve(g, t) {
+  const beat = Math.max(0, Math.sin(t * 7)) ** 6;
+  if (beat > 0.1 && t < T.pain) C.drawBayerGlow(g, CX, 284, 14, '#ff9aa0', beat * 0.6);
+  const zap = smoothstep(T.pain, T.pain + 0.1, t) * (1 - smoothstep(T.drill - 0.3, T.drill, t));
+  if (zap <= 0) return;
+  C.drawBayerGlow(g, CX, 280, 46, '#ffd23c', zap * (0.8 + 0.3 * Math.sin(t * 40)));
+  const seed = Math.floor(t * 15);
+  for (const side of [-1, 1]) {
+    const pts = Array.from({ length: 9 }, (_, i) => ({
+      x: Math.round(CX + side * (6 + i * 2.6) + (hash2D(seed + i, side + 3) - 0.5) * 7), y: 268 + i * 17
+    }));
+    C.draw2PassCurve(g, pts, 3, '#ffb020'); C.draw2PassCurve(g, pts, 1, '#fffbe0');
+  }
+}
+// Every instrument enters from the upper right so the callout zone stays clear.
+function drawTool(g, tipX, tipY, body, light, tipLen, tipCol) {
+  const ux = 0.8, uy = -0.6;
+  for (const [pad, main, shine] of [[1.5, '#101a30', null], [0, body, light]]) {
+    for (let s = tipLen; s < 220; s++) {
+      const r = (s < tipLen + 16 ? 4 : 7) + pad;
+      g.fillStyle = main; C.fillPixelCircle(g, tipX + ux * s, tipY + uy * s, r);
+    }
+    if (shine) for (let s = tipLen + 4; s < 220; s++) {
+      g.fillStyle = shine; g.fillRect(Math.round(tipX + ux * s - 2), Math.round(tipY + uy * s - 3), 2, 2);
+    }
+    for (let s = 0; s < tipLen; s++) {
+      g.fillStyle = pad ? '#101a30' : tipCol; C.fillPixelCircle(g, tipX + ux * s, tipY + uy * s, 1.6 + pad);
+    }
+  }
+}
+function drawTools(g, t) {
+  const slide = (a, b) => (1 - smoothstep(a, a + 0.5, t) + smoothstep(b - 0.4, b, t)) * 170;
+  if (t > T.drill && t < T.fill) {
+    const off = slide(T.drill, T.fill), p = smoothstep(T.drill + 0.6, T.fill - 0.3, t);
+    const x = CX + Math.sin(t * 9) * 9 * (1 - off / 170) + off * 0.8, y = lerp(PIT_Y - 2, DEJ_Y + 20, p) - off * 0.6;
+    drawTool(g, x, y, '#8fa4bc', '#e4eef6', 22, Math.floor(t * 30) % 2 ? '#fff0b0' : '#d8a838');
+    if (off < 5) for (let i = 0; i < 14; i++) {
+      const u = (t * 2.2 + hash2D(i, 21)) % 1, a = Math.PI * (0.55 + 0.5 * hash2D(i, 22));
+      g.fillStyle = i % 3 ? '#8a5a2c' : '#dfeaf2';
+      g.fillRect(Math.round(CX + Math.cos(a) * u * 52), Math.round(PIT_Y - 4 - Math.sin(a) * u * 34 + u * u * 26), 2, 2);
+    }
+  } else if (t >= T.fill && t < T.cure) {
+    const off = slide(T.fill, T.cure), p = smoothstep(T.fill + 0.2, T.cure - 0.1, t);
+    drawTool(g, CX + off * 0.8, lerp(DEJ_Y + 22, PIT_Y - 10, p) - off * 0.6, '#5a6cc0', '#a8b8ff', 26, '#dfe9ea');
+  } else if (t >= T.cure && t < T.done + 0.3) {
+    const off = slide(T.cure, T.done + 0.3), on = off < 8;
+    if (on) C.drawBayerGlow(g, CX, PIT_Y + 8, 48, '#58a8ff', 0.75 + 0.15 * Math.sin(t * 30));
+    drawTool(g, CX + 12 + off * 0.8, PIT_Y - 18 - off * 0.6, '#d8dee8', '#ffffff', 8, on ? '#a0dcff' : '#4878b0');
+  }
+}
+function drawWorld(t) {
+  wg.drawImage(baseCv, 0, 0);
+  drawCavity(wg, t);
+  drawNerve(wg, t);
+  drawSugar(wg, t);
+  drawBacteria(wg, t);
+  drawTools(wg, t);
+  // Idle life: a wet glint on the left cusp, and sparkles once sealed
+  const glint = (t * 0.45) % 1;
+  if (glint < 0.35) C.drawSparkle(wg, 92 + glint * 30, 212 - glint * 14, 2);
+  if (t > T.done + 0.3) for (let i = 0; i < 4; i++) {
+    const u = (t * 0.9 + i * 0.27) % 1;
+    if (u < 0.45) C.drawSparkle(wg, [90, 178, 135, 116][i], [208, 214, 206, 240][i], 1 + Math.round(Math.sin(u / 0.45 * Math.PI) * 4));
+  }
+}
+
+// ---------------------------------------------------------------- macro: enamel rods dissolving
+const ROD_W = 27;
+function drawMacro(t) {
+  const u = clamp((t - T.macroIn) / (T.macroOut - T.macroIn), 0, 1);
+  for (let y = 0; y < MH; y += 2) for (let x = 0; x < MW; x += 2) {
+    const v = y / MH + (C.BAYER4[(y >> 1) & 3][(x >> 1) & 3] - 0.5) * 0.2;
+    mg.fillStyle = v < 0.3 ? '#28503c' : (v < 0.6 ? '#2c5a54' : '#285064');
+    mg.fillRect(x, y, 2, 2);
+  }
+  // Rods run perpendicular to the surface; acid eats their tops and thins their sides
+  for (let i = 0; i < 10; i++) {
+    const near = Math.exp(-(((i - 4.5) / 2.6) ** 2));
+    const top = 196 + 6 * hash2D(i, 1) + near * 150 * smoothstep(0.08, 0.95, u);
+    for (let y = Math.floor(top); y < MH; y++) {
+      const eaten = near * u * 9 * Math.exp(-(y - top) / 60);
+      const round = Math.max(0, 9 - (y - top)) * 0.9;
+      const half = Math.round(ROD_W / 2 - 1.5 - eaten - round + (hash2D(i, y >> 2) - 0.5) * 2 * near * u);
+      if (half < 1) continue;
+      const cx = Math.round(i * ROD_W + ROD_W / 2), b = C.BAYER4[y & 3][0] * 2;
+      mg.fillStyle = '#5a7498'; mg.fillRect(cx - half, y, half * 2, 1);
+      mg.fillStyle = (y + i * 5) % 14 < 2 ? '#a4bcd6' : '#c0d4e6'; mg.fillRect(cx - half + 1, y, half * 2 - 3, 1);
+      mg.fillStyle = '#eef6fb'; mg.fillRect(cx - half + 2, y, Math.max(1, Math.round(half * 0.5 + b)), 1);
+    }
+  }
+  // Biofilm: metaballs, with bacteria riding in it
+  metaBuf.ctx.clearRect(0, 0, MW, MH);
+  for (let i = 0; i < 13; i++) {
+    const x = i * 23 - 4, y = 132 + 12 * Math.sin(i * 1.9 + t * 1.2), r = 32 + 6 * hash2D(i, 3);
+    const grd = metaBuf.ctx.createRadialGradient(x, y, 0, x, y, r);
+    grd.addColorStop(0, 'rgba(255,255,255,1)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
+    metaBuf.ctx.fillStyle = grd; metaBuf.ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  C.renderPixelMetaballs(metaBuf, mg, { outline: [24, 44, 30], shadow: [58, 104, 48], mid: [84, 142, 60], hi: [146, 200, 88] });
+  for (let i = 0; i < 7; i++) {
+    mg.fillStyle = '#143020';
+    bacterium(mg, 22 + i * 38, 133 + 7 * Math.sin(t * 2 + i * 1.7), 8, t + i * 0.8);
+  }
+  // H⁺ falls, Ca²⁺ drifts away upward
+  for (let i = 0; i < 12; i++) {
+    const v = (t * 0.55 + hash2D(i, 31)) % 1, x = 30 + hash2D(i, 32) * 200, floor = 200 + 130 * u * Math.exp(-(((x - 135) / 75) ** 2));
+    const y = lerp(160, floor, v);
+    mg.fillStyle = '#304810'; C.fillPixelCircle(mg, x, y, 5); mg.fillStyle = '#d4ff3c'; C.fillPixelCircle(mg, x, y, 4);
+    if (i % 3 === 0) C.drawPixelText(mg, 'H⁺', x + 7, y - 4, '#ecffa0', '#16301c');
+  }
+  if (u > 0.3) for (let i = 0; i < 9; i++) {
+    const v = (t * 0.4 + hash2D(i, 41)) % 1, side = i % 2 ? 1 : -1;
+    const x = 135 + side * (8 + v * 60 + hash2D(i, 42) * 20), y = lerp(200 + 120 * u, 178, v);
+    mg.fillStyle = '#24405c'; C.fillPixelCircle(mg, x, y, 4); mg.fillStyle = '#8ce8ff'; C.fillPixelCircle(mg, x, y, 3);
+  }
+}
+
+// ---------------------------------------------------------------- HUD
+const CAM_KEYS = [
+  { t: 0, x: 135, y: 240, z: 1.02 }, { t: 3.4, x: 135, y: 240, z: 1.02 }, { t: 6.2, x: 135, y: 226, z: 1.6 },
+  { t: 8.6, x: 135, y: 226, z: 2.3 }, { t: 13.0, x: 135, y: 232, z: 1.9 }, { t: 14.6, x: 135, y: 240, z: 1.04 },
+  { t: 17.0, x: 135, y: 240, z: 1.04 }, { t: 18.2, x: 135, y: 228, z: 1.3 }, { t: 21.6, x: 135, y: 228, z: 1.3 },
+  { t: 22.8, x: 135, y: 240, z: 1.02 }, { t: 24, x: 135, y: 240, z: 1.02 }
+];
+const MACRO_CAM = { x: MW / 2, y: MH / 2, z: 1, rot: 0, W: MW, H: MH };
+const window01 = (t, a, b) => smoothstep(a, a + 0.25, t) * (1 - smoothstep(b - 0.25, b, t));
+let audit = [];
+window.getHudAudit = () => audit;
+
+function drawHud(t, cam, macro) {
+  hg.clearRect(0, 0, MW, MH);
+  audit = [];
+  const [, txt, chevrons, seg] = BADGES.filter(b => t >= b[0]).at(-1);
+  C.drawTimeBadge(hg, { txt: C.pickText(txt, LANG), chevrons, seg }, audit);
+
+  let gaugeBox = null;
+  if (t > T.acid && t < T.macroOut) {
+    const pH = lerp(7, 4.5, smoothstep(T.acid + 0.3, T.acid + 2.4, t));
+    const low = pH < 5.5;
+    gaugeBox = C.drawVerticalGauge(hg, {
+      frac: (pH - 4) / 3.2, thresholdFrac: 1.5 / 3.2, barCol: low ? '#d4ff3c' : '#52f2b8',
+      line1: 'pH ' + pH.toFixed(1), line2: low ? '<5.5!' : 'OK', line2Col: low ? '#ff9a80' : '#6ef7c8', w: 56
+    }, audit);
+  }
+  const pills = Math.max(window01(t, 0.3, 3.7), window01(t, 14.4, 17.2), smoothstep(22.6, 22.9, t));
+  C.drawLayerPills(hg, [
+    { txt: TXT.enamel, targetX: 184, wy: 232, accent: '#cfe4f4' },
+    { txt: TXT.dentin, targetX: 172, wy: 256, accent: '#eec888' },
+    { txt: TXT.pulp, targetX: 150, wy: 288, accent: '#ff7888' }
+  ], macro ? MACRO_CAM : cam, pills, audit, LANG);
+
+  const subjectTopSy = C.worldToScreen(CX, 198, cam).sy;
+  const say = (label, a, b, wx, wy, dy, icon, iconCol, view = cam) => {
+    const alpha = window01(t, a, b);
+    C.drawCalloutWithClearance(hg, { label, wx, wy, dy, icon, iconCol, pill: true }, view, alpha,
+      { gaugeBox, subjectTopSy: view === cam ? subjectTopSy : undefined }, audit, LANG);
+  };
+  say(TXT.sugar, 2.1, 3.6, 115, 190, -40, 'sugar', '#ffb0d0');
+  say(TXT.acid, 4.4, 7.7, CX, 206, -50, 'bug', '#a4e86c');
+  say(TXT.rods, 8.6, 10.6, 60, 260, 90, 'shield', '#cfe4f4', MACRO_CAM);
+  say(TXT.loss, 10.8, 12.9, 135, 356, 50, 'acid', '#d4ff3c', MACRO_CAM);
+  say(TXT.spread, 13.9, 15.5, CX, 238, -80, 'crack', '#e0a050');
+  say(TXT.pain, 15.7, 16.9, CX, 276, -110, 'zap', '#ffd23c');
+  say(TXT.drill, 17.4, 19.1, 118, 222, -60, 'clean', '#ffcf40');
+  say(TXT.fill, 19.4, 20.5, 118, 226, -60, 'shield', '#a8b8ff');
+  say(TXT.cure, 20.8, 22.1, 118, 220, -60, 'uv', '#80c8ff');
+  say(TXT.done, 22.5, 24.5, CX, 210, -44, 'shield', '#6ef7c8');
+  C.drawProgressBar(hg, t / DUR);
+}
+
+// Every frame is a pure function of f, so parallel render workers always agree.
+window.renderFrame = f => {
+  const t = f / FPS;
+  const shake = t > T.pain && t < T.drill - 0.4 ? Math.sin(t * 55) * 1.6 * Math.exp(-(t - T.pain) * 2.2) : 0;
+  const cam = C.solveSafeCamera(C.evalHermiteTrack(CAM_KEYS, t), MW, MH, { shakeX: shake });
+  const open = smoothstep(T.macroIn, T.macroIn + 0.5, t) * (1 - smoothstep(T.macroOut - 0.1, T.macroOut + 0.4, t));
+  if (open < 1) drawWorld(t);
+  if (open > 0) drawMacro(t);
+  if (open <= 0) C.compositeToOut(outCtx, worldCv, cam, '#2c3c5c');
+  else if (open >= 1) C.compositeToOut(outCtx, macroCv, MACRO_CAM, '#2c5a54');
+  else C.compositeSlitWipe(outCtx, worldCv, cam, macroCv, MACRO_CAM, open, '#60e8ff', '#2c3c5c');
+  drawHud(t, cam, open > 0.5);
+  outCtx.imageSmoothingEnabled = false;
+  outCtx.drawImage(hudCv, 0, 0, 1080, 1920);
+};
+window.renderFrame(0);
+</script>
+</body>
+</html>
