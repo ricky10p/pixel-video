@@ -9,19 +9,24 @@ pixel-video/
 ├── SKILL.md                  # Full v6.0 production pipeline & visual/audio laws
 ├── AGENTS.md                 # Instructions for AI coding agents (Antigravity, Claude, Cursor, Codex, Gemini)
 ├── README.md                 # Quick-start guide
+├── requirements.txt          # Python dependencies
+├── package.json              # Node version + `npm test`
+├── examples/tooth-cavity/    # Complete example: scene, audio timeline, commands
+├── tests/                    # Tests for the QA, audit, font and browser lookup
 └── scripts/
     ├── engine_core.js        # Browser core (window.NullholtCore): C1 camera, Bayer shadows, metaballs, 5x7 font, EN/ID HUD
     ├── audio_core.py         # Python DSP synth, stereo panning, & Anti-Gibbs EBU R128 mastering (-14 LUFS / <= -1.5 dBTP)
     ├── fetch_refs.py         # Stage 0.5 Wikimedia Commons real photo & scientific diagram fetcher
+    ├── chrome_cdp.mjs        # Shared headless-Chromium launcher used by the two scripts below
     ├── smoke_qa.mjs          # Pre-render QA + automated Corner Leak, HUD Overlap/Clip, & Background Contrast lint
     └── render_master.mjs     # Adaptive-worker lossless Chrome CDP -> flags=neighbor BT.709 renderer + Stage 5 audit
 ```
 
 ## Prerequisites
 
-- **Python 3.10+** with `numpy`, `scipy`, `Pillow`
-- **Node.js 20+** (native `WebSocket` & `fetch`)
-- **Headless Chromium** (`chrome-headless-shell`, Google Chrome, or Playwright Chromium; optional `CHROME_BIN` env var)
+- **Python 3.10+** with the packages in `requirements.txt` (`pip install -r requirements.txt`)
+- **Node.js 22+** (native `WebSocket` & `fetch`)
+- **Headless Chromium** (any installed Playwright Chromium, Google Chrome, or Chromium is found automatically; `CHROME_BIN` overrides it)
 - **FFmpeg & FFprobe 5.1+** (`libx264`, `aac`, `loudnorm`, `alimiter`, `ebur128`)
 
 ## How to Use
@@ -33,6 +38,8 @@ Example prompt to your agent:
 > *"Buat video pixel-art 1080p60 berdurasi 32 detik menggunakan skill di repo ini tentang **How a Tooth Gets a Cavity**."*
 
 ### 2. Running the Bundled CLI Pipeline Manually
+
+For a scene you can run right away, see [`examples/tooth-cavity`](./examples/tooth-cavity/README.md).
 
 ```bash
 # Stage 0.5 — Fetch real scientific reference photos & diagrams
@@ -53,6 +60,14 @@ node scripts/render_master.mjs \
   --out ./project/output/final_pixel_1080p60.mp4 \
   --preset medium \
   --audit
+```
+
+Both `smoke_qa.mjs` and `render_master.mjs --audit` exit with status `1` when any gate fails. To audit an existing MP4 without rendering, use `render_master.mjs --audit-only --out <file.mp4>`.
+
+### 3. Running the Tests
+
+```bash
+npm test
 ```
 
 ## Key Standards Enforced (v6.0)

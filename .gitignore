@@ -12,7 +12,9 @@ node_modules/
 project*/
 output/
 qa/tmp_frames/
-render/segs/
+segs/
+examples/*/qa/
+examples/*/refs/
 *.mkv
 *.mp4
 *.wav

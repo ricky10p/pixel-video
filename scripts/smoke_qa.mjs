@@ -8,119 +8,20 @@
  *
  * Automatically reads `window.QA_KEY_TIMES`, `window.QA_STRIP_TIMES`, `window.FPS`,
  * and `window.TOTAL_FRAMES` if defined in scene.html (or evenly samples across duration).
- * Runs 3 automated checks:
+ * Exits with status 1 if any check below finds a violation, so callers can gate on it:
  *   1) Corner Leak Lint (0 pure-black corners)
  *   2) HUD Overlap & Viewport Clip Lint (0 overlapping/clipped boxes from window.getHudAudit())
- *   3) Background Luminance Contrast Lint (warns if unboxed white text sits over bright pixels > 155 luma)
+ *   3) Background Luminance Contrast Lint (unboxed white text sitting over bright pixels > 155 luma)
+ *   4) Scene Errors (exceptions thrown by scene.html, a missing window.getHudAudit(),
+ *      or HUD characters the 5x7 pixel font cannot draw)
  */
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { openScenePage, parseArgs } from './chrome_cdp.mjs';
 
-function parseArgs(argv) {
-  const args = {};
-  for (let i = 2; i < argv.length; i++) {
-    const k = argv[i];
-    if (k.startsWith('--')) {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) args[k.slice(2)] = true;
-      else { args[k.slice(2)] = next; i++; }
-    }
-  }
-  return args;
-}
-
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_BIN,
-    '/opt/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell',
-    '/opt/ms-playwright/chromium-1255/chrome-linux64/chrome',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser'
-  ].filter(Boolean);
-  for (const p of candidates) if (fs.existsSync(p)) return p;
-  throw new Error('No Chromium binary found. Set CHROME_BIN or install Chromium.');
-}
-
-async function launchCDP(sceneUrl, port) {
-  const bin = findChrome();
-  const isHeadlessShell = bin.includes('headless-shell');
-  const proc = spawn(bin, [
-    ...(isHeadlessShell ? [] : ['--headless=new']),
-    '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
-    '--disable-gpu', '--disable-extensions', '--hide-scrollbars',
-    '--window-size=1080,1920', '--force-device-scale-factor=1',
-    `--remote-debugging-port=${port}`, sceneUrl
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-  let stderrBuf = '';
-  proc.stderr.on('data', d => { stderrBuf += d.toString(); });
-
-  let wsUrl = null;
-  for (let attempt = 0; attempt < 60; attempt++) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/json`);
-      const targets = await res.json();
-      const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (page) { wsUrl = page.webSocketDebuggerUrl; break; }
-    } catch {}
-    await new Promise(r => setTimeout(r, 150));
-  }
-  if (!wsUrl) { proc.kill('SIGKILL'); throw new Error(`CDP failed: ${stderrBuf.slice(-400)}`); }
-
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  ws.addEventListener('message', ev => {
-    const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message));
-      else resolve(msg.result);
-    }
-  });
-  function send(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const id = nextId++;
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  await send('Emulation.setDeviceMetricsOverride', { width: 1080, height: 1920, deviceScaleFactor: 1, mobile: false });
-  await send('Page.enable');
-  for (let i = 0; i < 40; i++) {
-    const r = await send('Runtime.evaluate', { expression: 'typeof window.renderFrame' });
-    if (r?.result?.value === 'function') break;
-    await new Promise(r => setTimeout(r, 100));
-  }
-
-  return {
-    async evalJSON(expr) {
-      const r = await send('Runtime.evaluate', { expression: `JSON.stringify(${expr})`, returnByValue: true });
-      return JSON.parse(r?.result?.value || 'null');
-    },
-    async captureAndAudit(f, outPath) {
-      await send('Runtime.evaluate', { expression: `window.renderFrame(${f})` });
-      const auditRes = await send('Runtime.evaluate', {
-        expression: 'JSON.stringify(window.getHudAudit ? window.getHudAudit() : [])',
-        returnByValue: true
-      });
-      const shot = await send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
-      fs.writeFileSync(outPath, Buffer.from(shot.data, 'base64'));
-      return JSON.parse(auditRes?.result?.value || '[]');
-    },
-    close() { try { ws.close(); } catch {} try { proc.kill('SIGKILL'); } catch {} }
-  };
-}
+const PYTHON = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 function boxesOverlap(a, b) {
   return !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
@@ -134,11 +35,28 @@ async function main() {
   const port = Number(args.port || 9240);
   fs.mkdirSync(tmpDir, { recursive: true });
 
-  const cdp = await launchCDP(pathToFileURL(scenePath).href, port);
+  const page = await openScenePage(pathToFileURL(scenePath).href, port);
   let hudViolations = 0;
+  let sceneErrors = 0;
+
+  // Captures one frame. A frame that throws is reported and left out of the sheets.
+  async function capture(t, f, outPath) {
+    try {
+      fs.writeFileSync(outPath, await page.captureFrame(f));
+      return true;
+    } catch (err) {
+      console.error(`  [SCENE ERROR] t=${t.toFixed(2)}s (f=${f}) ${err.message}`);
+      sceneErrors++;
+      return false;
+    }
+  }
 
   try {
-    const metaInfo = await cdp.evalJSON('({ fps: window.FPS || 60, total: window.TOTAL_FRAMES || 1920, keys: window.QA_KEY_TIMES || null, strips: window.QA_STRIP_TIMES || null })');
+    const metaInfo = await page.evaluate('({ fps: window.FPS || 60, total: window.TOTAL_FRAMES || 1920, keys: window.QA_KEY_TIMES || null, strips: window.QA_STRIP_TIMES || null })');
+    if (!await page.evaluate('typeof window.getHudAudit === "function"')) {
+      console.error('  [SCENE ERROR] scene.html does not define window.getHudAudit(), so the HUD cannot be checked');
+      sceneErrors++;
+    }
     const FPS = metaInfo.fps;
     const dur = metaInfo.total / FPS;
 
@@ -154,7 +72,8 @@ async function main() {
     for (let i = 0; i < keyTimes.length; i++) {
       const f = Math.min(metaInfo.total - 1, Math.max(0, Math.round(keyTimes[i] * FPS)));
       const p = path.join(tmpDir, `key_${String(i).padStart(2, '0')}.png`);
-      const boxes = await cdp.captureAndAudit(f, p);
+      if (!await capture(keyTimes[i], f, p)) continue;
+      const boxes = await page.evaluate('window.getHudAudit ? window.getHudAudit() : []');
       for (let a = 0; a < boxes.length; a++) {
         const ba = boxes[a];
         if (ba.x < 0 || ba.y < 0 || ba.x + ba.w > 270 || ba.y + ba.h > 480) {
@@ -176,20 +95,27 @@ async function main() {
     for (let i = 0; i < stripTimes.length; i++) {
       const f = Math.min(metaInfo.total - 1, Math.max(0, Math.round(stripTimes[i] * FPS)));
       const p = path.join(tmpDir, `strip_${String(i).padStart(2, '0')}.png`);
-      await cdp.captureAndAudit(f, p);
+      if (!await capture(stripTimes[i], f, p)) continue;
       stripFiles.push({ path: p, label: `t=${stripTimes[i].toFixed(2)}s` });
     }
 
+    const missingGlyphs = await page.evaluate('[...(window.NullholtCore?.missingGlyphs || [])]');
+    if (missingGlyphs.length) {
+      console.error(`  [SCENE ERROR] pixel font has no glyph for: ${missingGlyphs.join(' ')}`);
+      sceneErrors++;
+    }
+
     const metaPath = path.join(tmpDir, 'meta.json');
+    const lintPath = path.join(tmpDir, 'lint.json');
     const outSheet = path.resolve(args['out-sheet'] || path.join(qaDir, 'verify_sheet.jpg'));
     const outStrips = path.resolve(args['out-strips'] || path.join(qaDir, 'sequence_strips.jpg'));
-    fs.writeFileSync(metaPath, JSON.stringify({ keyFiles, stripFiles, outSheet, outStrips }));
+    fs.writeFileSync(metaPath, JSON.stringify({ keyFiles, stripFiles, outSheet, outStrips, lintPath }));
 
-    execFileSync('python3', ['-c', `
+    execFileSync(PYTHON, ['-c', `
 import json, statistics
 from PIL import Image, ImageDraw
 
-with open(${JSON.stringify(metaPath)}) as f:
+with open(${JSON.stringify(metaPath)}, encoding='utf-8') as f:
     meta = json.load(f)
 
 black_leaks = 0
@@ -228,8 +154,12 @@ for it in meta['keyFiles']:
 
 print(f'Automated Corner Leak Check: {black_leaks} black corners found')
 print(f'Automated Contrast Check: {low_contrast} low-contrast floating labels found')
+with open(meta['lintPath'], 'w') as f:
+    json.dump({'blackLeaks': black_leaks, 'lowContrast': low_contrast}, f)
 
 def make_sheet(items, cols, cell_w, cell_h, out_path):
+    if not items:
+        return
     rows = (len(items) + cols - 1) // cols
     sheet = Image.new('RGB', (cols * cell_w, rows * cell_h), (11, 16, 30))
     draw = ImageDraw.Draw(sheet)
@@ -247,8 +177,18 @@ make_sheet(meta['stripFiles'], 7, 216, 384, meta['outStrips'])
 `], { stdio: 'inherit' });
 
     console.log(`Automated HUD Lint: ${hudViolations} overlap/clip violations.`);
+    console.log(`Scene Errors: ${sceneErrors}`);
+
+    const lint = JSON.parse(fs.readFileSync(lintPath, 'utf-8'));
+    const total = hudViolations + sceneErrors + lint.blackLeaks + lint.lowContrast;
+    if (total > 0) {
+      console.error(`SMOKE QA FAILED: ${total} violation(s).`);
+      process.exitCode = 1;
+    } else {
+      console.log('SMOKE QA PASSED');
+    }
   } finally {
-    cdp.close();
+    await page.close();
   }
 }
 

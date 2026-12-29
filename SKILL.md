@@ -16,20 +16,21 @@ description: >
 
 # NULLHOLT // UNIVERSAL PIXEL MICRO-SCIENCE & BIO-PHYSICS ENGINE (v6.0 STUDIO MODULAR KIT)
 > **Pure-Code Broadcast-Grade `1080×1920 @ 60fps` Wordless Educational Pixel-Art Shorts (`24s–36s`)**
-> Zero AI video, zero AI images, zero voiceover required — **grounded in real scientific visual references**, backed by **5 bundled production engine scripts**, and built for **instant mobile comprehension** across **Biology/Anatomy, Materials/Chemistry, Civil Engineering/Nature, Mycology/Food Science, and Mechanical Physics**.
+> Zero AI video, zero AI images, zero voiceover required — **grounded in real scientific visual references**, backed by **6 bundled production engine scripts**, and built for **instant mobile comprehension** across **Biology/Anatomy, Materials/Chemistry, Civil Engineering/Nature, Mycology/Food Science, and Mechanical Physics**.
 
 ---
 
 ## 0. BUNDLED SKILL RESOURCES (FETCH FIRST — ZERO BOILERPLATE REWRITING!)
-Before starting any new video project, call `get_skill_resources` for `nullholt-pixel-bio-physics-engine` with these 5 bundled scripts and copy them directly into `./project/render/` and `./project/scripts/`:
+Before starting any new video project, call `get_skill_resources` for `nullholt-pixel-bio-physics-engine` with these 6 bundled scripts and copy them directly into `./project/render/` and `./project/scripts/`:
 - `scripts/engine_core.js` — Zero-dependency browser core (`window.NullholtCore`): seeded PRNG (`mulberry32`), `BAYER4`, `fillPixelCircle`, `drawBayerGlow`, `drawContactShadow`, `squashStretch`, `pickText` (`EN`/`ID` localization), verified top-left key-light `renderPixelMetaballs`, Fritsch-Carlson `C1` Hermite camera (`evalHermiteTrack`, `solveSafeCamera`, `worldToScreen`), `5×7` pixel font + 12 `MICRO_ICONS`, clarity-first HUD widgets (`drawTimeBadge`, `drawVerticalGauge`, `drawLayerPills`, `drawCalloutWithClearance` with automatic `subjectTopSy` & gauge/minimap clearance), `compositeToOut`, and `compositeSlitWipe`.
 - `scripts/audio_core.py` — Reusable Python NumPy/SciPy DSP engine: band-limited `pulse_wave`, `tri_wave`, Butterworth filters, static & dynamic moving stereo panning (`add_stereo`, `add_stereo_moving`), humanized micro-pitch `sfx_bubble_pop`, `sfx_tension_riser`, `sfx_slit_whoosh`, `sfx_heartbeat_vein`, `sfx_victory_chime`, `sfx_vcr_rewind`, `build_adaptive_music_bed`, and **First-Pass Anti-Gibbs EBU R128 mastering (`master_audio_ebu_r128`)**.
 - `scripts/fetch_refs.py` — Automated Stage 0.5 Wikimedia Commons scientific diagram & real-photo fetcher.
+- `scripts/chrome_cdp.mjs` — Shared Chromium launcher imported by the two CLIs below. Always copy it next to them.
 - `scripts/smoke_qa.mjs` — Universal CLI pre-render visual QA & triple automated linter (Corner Leaks + HUD Overlap/Clip + **Background Luminance Contrast Lint**).
 - `scripts/render_master.mjs` — Universal CLI adaptive-worker Chrome CDP (`optimizeForSpeed: true`) → lossless `crf 0 yuv444p` → `flags=neighbor` BT.709 master renderer with built-in `--audit` Stage 5 gate.
 
 ### Dependency Audit & Interactive Boot
-- Verify local tools: `python3` (`numpy`, `scipy`, `Pillow`), `node` v20+, headless Chromium (`CHROME_BIN` or Playwright), `ffmpeg` & `ffprobe` (`libx264`, `aac`, `loudnorm`, `alimiter`, `ebur128`).
+- Verify local tools: `python3` (`numpy`, `scipy`, `Pillow`), `node` v22+, headless Chromium (found automatically, or set `CHROME_BIN`), `ffmpeg` & `ffprobe` (`libx264`, `aac`, `loudnorm`, `alimiter`, `ebur128`).
 - Confirm only missing parameters before Stage 0.5:
   1. **Topic & Domain** (e.g., *tooth cavity & UV filling*, *tree roots cracking asphalt*, *popcorn popping*, *blood clot healing*, *lightning strike*).
   2. **Deepest Tier 3 Mechanism & Ending Style** (e.g., *3-stage VCR rewind*, *seamless loop*, or *restored finale*).
@@ -43,6 +44,7 @@ Before starting any new video project, call `get_skill_resources` for `nullholt-
 ├── render/
 │   ├── engine_core.js    # Copied directly from bundled scripts/engine_core.js
 │   ├── scene.html        # Topic-specific anatomy/physics/storyline (loads ./engine_core.js)
+│   ├── chrome_cdp.mjs    # Copied directly from bundled scripts/chrome_cdp.mjs
 │   ├── smoke_qa.mjs      # Copied directly from bundled scripts/smoke_qa.mjs
 │   ├── render_master.mjs # Copied directly from bundled scripts/render_master.mjs
 │   └── segs/             # Temp lossless MKV segments (cleaned post-Stage 5)
@@ -111,10 +113,11 @@ Run:
 ```bash
 node render/smoke_qa.mjs --scene render/scene.html --qa-dir qa
 ```
-Confirm ALL 3 automated checks pass with **0 violations**:
+The script exits with status `1` unless ALL 4 automated checks pass with **0 violations**:
 1. **Corner Leak Lint:** `0 black corners found` across all keyframes.
 2. **HUD Overlap & Clip Lint:** `0 overlap/clip violations` from `window.getHudAudit()`.
 3. **Background Luminance Contrast Lint:** `0 low-contrast floating labels found` (flags unboxed white text sitting over bright `> 155` luma pixels).
+4. **Scene Errors:** `0` exceptions from `scene.html`, `window.getHudAudit()` defined, and no HUD character missing from the `5×7` font.
 
 Then visually inspect via `view_file`:
 - `qa/verify_sheet.jpg` and `qa/sequence_strips.jpg`
@@ -135,7 +138,7 @@ node render/render_master.mjs \
 ```
 *(Use `--preset slow` for final archive bitrate optimization if desired; both preserve razor-sharp `flags=neighbor` lossless-source pixel edges at `-crf 17` BT.709.)*
 
-Verify ALL 4 Stage 5 Hard Final Gates before delivery:
+`--audit` checks gates 1–3 and exits with status `1` if any fails. Verify ALL 4 Stage 5 Hard Final Gates before delivery:
 1. **Zero Decode Errors:** `ffmpeg -v error -i <output.mp4> -f null -` exits `0` with empty stderr.
 2. **Stream & Color Audit (`ffprobe`):** `1080×1920`, `60/1` CFR, `H.264 High@L4.2`, `yuv420p`, `bt709 (tv)`, `SAR 1:1`, `AAC LC 48000 Hz` stereo.
 3. **Post-AAC Loudness Audit (`ebur128=peak=true` on final MP4):** Integrated `-14.0 ± 0.5 LUFS` and True Peak `<= -1.5 dBTP`.

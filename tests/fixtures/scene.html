@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<body style="margin:0;background:#203040">
+<canvas id="out" width="1080" height="1920" style="display:block"></canvas>
+<script src="ENGINE_PATH"></script>
+<script>
+const C = window.NullholtCore;
+const out = document.getElementById('out').getContext('2d');
+const buf = document.createElement('canvas');
+buf.width = C.MW; buf.height = C.MH;
+const g = buf.getContext('2d');
+let audit = [];
+window.FPS = 60;
+window.TOTAL_FRAMES = 60;
+window.QA_KEY_TIMES = [0.1, 0.5, 0.9];
+window.QA_STRIP_TIMES = [0.2, 0.7];
+window.getHudAudit = () => audit;
+window.renderFrame = f => {
+  audit = [];
+  g.fillStyle = '#203040';
+  g.fillRect(0, 0, C.MW, C.MH);
+  g.fillStyle = '#e0a040';
+  g.fillRect(20 + f * 3, 220, 40, 40);
+  C.drawTimeBadge(g, { chevrons: 1, txt: 'H₂O, OK?', seg: 4 }, audit);
+  /* INJECT */
+  C.compositeToOut(out, buf, { x: C.MW / 2, y: C.MH / 2, z: 1, rot: 0, W: C.MW, H: C.MH }, '#203040');
+};
+</script>
+</body>
