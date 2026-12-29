@@ -21,6 +21,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { closeAllPages, openScenePage, parseArgs } from './chrome_cdp.mjs';
 
+// Convert RGB with the BT.709 matrix (FFmpeg defaults to BT.601) and tag the frames themselves:
+// newer FFmpeg versions take the output color tags from the frames, not from the -color_* options.
+const TO_BT709 = 'out_color_matrix=bt709:out_range=tv';
+const TAG_BT709 = 'setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709';
+
 async function runWorker(sceneUrl, segsDir, workerIdx, startF, endF, fps, basePort) {
   const port = basePort + workerIdx;
   const segPath = path.join(segsDir, `seg_${workerIdx}.mkv`);
@@ -30,6 +35,7 @@ async function runWorker(sceneUrl, segsDir, workerIdx, startF, endF, fps, basePo
   const ff = spawn('ffmpeg', [
     '-y', '-v', 'error',
     '-f', 'image2pipe', '-vcodec', 'png', '-r', String(fps), '-i', '-',
+    '-vf', `scale=${TO_BT709},format=yuv444p,${TAG_BT709}`,
     '-c:v', 'libx264', '-crf', '0', '-preset', 'ultrafast', '-pix_fmt', 'yuv444p',
     segPath
   ], { stdio: ['pipe', 'ignore', 'inherit'] });
@@ -182,7 +188,7 @@ async function main() {
     '-f', 'concat', '-safe', '0', '-i', concatTxt,
     '-i', audioWav,
     '-map', '0:v:0', '-map', '1:a:0',
-    '-vf', 'scale=1080:1920:flags=neighbor,setsar=1:1,format=yuv420p',
+    '-vf', `scale=1080:1920:flags=neighbor:in_color_matrix=bt709:in_range=tv:${TO_BT709},setsar=1:1,format=yuv420p,${TAG_BT709}`,
     '-r', String(fps), '-fps_mode', 'cfr',
     '-c:v', 'libx264', '-profile:v', 'high', '-level', '4.2',
     '-crf', '17', '-preset', preset, '-maxrate', '10M', '-bufsize', '20M',

@@ -76,6 +76,14 @@ test('render --audit passes a valid video and fails one that is too quiet', () =
   assert.equal(ok.status, 0, ok.out);
   assert.match(ok.out, /STAGE 5 AUDIT PASSED/);
 
+  // Encoded colors must match the canvas: #203040 background, #e0a040 box (frame 0, x 80-240, y 880-1040)
+  for (const [x, y, expected] of [[600, 1500, [0x20, 0x30, 0x40]], [160, 960, [0xe0, 0xa0, 0x40]]]) {
+    const rgb = path.join(tmp, 'pixel.rgb');
+    ffmpeg('-i', mp4, '-frames:v', '1', '-vf', `format=rgb24,crop=1:1:${x}:${y}`, '-f', 'rawvideo', rgb);
+    const actual = [...fs.readFileSync(rgb)];
+    assert.ok(actual.every((v, i) => Math.abs(v - expected[i]) <= 4), `color ${actual} at ${x},${y}, expected ${expected}`);
+  }
+
   // Same picture, quieter sound: exactly the loudness gate must fail.
   const quiet = path.join(tmp, 'quiet.mp4');
   ffmpeg('-i', mp4, '-c:v', 'copy', '-af', 'volume=-6dB', '-c:a', 'aac', quiet);
